@@ -94,10 +94,10 @@ check_os_and_openssl() {
     exit 1
   fi
 
-  # Ensure swap exists on low-RAM hosts (e.g. 512 MB Lightsail) before dnf/gcc
+  # Ensure disk-backed swap exists on low-RAM hosts (zram alone isn't enough for dnf/gcc)
   local mem_kb
   mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
-  if [ "$mem_kb" -lt 1572864 ] && [ "$(swapon --noheadings --show | wc -l)" -eq 0 ]; then
+  if [ "$mem_kb" -lt 1572864 ] && ! grep -q '^/swapfile ' /proc/swaps; then
     echo "--- Low-memory system (${mem_kb} kB RAM); creating 1.5 GB swapfile ---"
     rm -f /swapfile
     dd if=/dev/zero of=/swapfile bs=1M count=1536 status=none

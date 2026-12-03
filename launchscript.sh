@@ -26,9 +26,9 @@ if [ "${ID:-}" != "amzn" ] || [ "${VERSION_ID:-}" != "2023" ]; then
   exit 1
 fi
 
-# Low-memory instances (e.g. 512 MB Lightsail) lack swap and will OOM-kill dnf/gcc
+# Low-memory instances (e.g. 512 MB Lightsail) only have in-RAM zram and will OOM-kill dnf/gcc
 mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
-if [ "$mem_kb" -lt 1572864 ] && [ "$(swapon --noheadings --show | wc -l)" -eq 0 ]; then
+if [ "$mem_kb" -lt 1572864 ] && ! grep -q '^/swapfile ' /proc/swaps; then
   echo "Low-RAM host (${mem_kb} kB); creating 1.5 GB swapfile..."
   rm -f /swapfile
   dd if=/dev/zero of=/swapfile bs=1M count=1536 status=none
