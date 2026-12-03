@@ -490,6 +490,27 @@ EOF
   }
 }
 
+setup_sshd_pqc() {
+  echo "--- Enabling post-quantum SSH key exchange (sshd) ---"
+  if ! ssh -Q kex 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
+    echo "WARNING: sshd does not advertise mlkem768x25519-sha256; skipping SSH PQ config." >&2
+    return 0
+  fi
+
+  mkdir -p /etc/ssh/sshd_config.d
+  cat > /etc/ssh/sshd_config.d/10-pqc.conf <<'EOF'
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,sntrup761x25519-sha512,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
+EOF
+  chmod 644 /etc/ssh/sshd_config.d/10-pqc.conf
+
+  if sshd -t 2>/dev/null; then
+    systemctl reload sshd || true
+  else
+    echo "WARNING: sshd -t failed with 10-pqc.conf; reverting to preserve SSH access." >&2
+    rm -f /etc/ssh/sshd_config.d/10-pqc.conf
+  fi
+}
+
 install_helpers_and_initial_client() {
   local myip="$1"
   echo "--- Installing client helper & generating initial profile (${INITIAL_CLIENT}) ---"
@@ -522,6 +543,7 @@ main() {
     exit 1
   }
   setup_dnsmasq
+  setup_sshd_pqc
   install_helpers_and_initial_client "$myip"
 
   printf "\n====================================================================\n"
