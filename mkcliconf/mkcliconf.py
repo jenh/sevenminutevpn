@@ -69,6 +69,7 @@ dev {cfg['dev']}
 proto {cfg['proto']}
 remote {remote} {cfg['port']}
 resolv-retry infinite
+redirect-gateway def1
 nobind
 persist-key
 persist-tun

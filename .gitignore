@@ -1,0 +1,6 @@
+*.ovpn
+*.p12
+*.key
+*.crt
+__pycache__/
+*.pyc

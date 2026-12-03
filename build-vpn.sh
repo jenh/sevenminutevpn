@@ -292,7 +292,6 @@ set_var EASYRSA_DIGEST   "sha384"
 set_var EASYRSA_CA_EXPIRE 3650
 set_var EASYRSA_CERT_EXPIRE 365
 set_var EASYRSA_CRL_DAYS 3650
-set_var EASYRSA_REQ_CN   "SevenMinuteVPN-CA"
 set_var EASYRSA_BATCH    "1"
 EOF
   chmod 600 /etc/openvpn/easy-rsa/vars
@@ -302,7 +301,7 @@ EOF
   export EASYRSA_VARS_FILE="/etc/openvpn/easy-rsa/vars"
 
   /etc/openvpn/easy-rsa/easyrsa --batch init-pki
-  /etc/openvpn/easy-rsa/easyrsa --batch build-ca nopass
+  /etc/openvpn/easy-rsa/easyrsa --batch --req-cn="SevenMinuteVPN-CA" build-ca nopass
   /etc/openvpn/easy-rsa/easyrsa --batch --subject-alt-name="IP:${myip}" build-server-full server nopass
   /etc/openvpn/easy-rsa/easyrsa --batch gen-crl
 
@@ -517,7 +516,8 @@ main() {
   install_openvpn
   setup_pki_and_server "$myip"
   setup_networking_and_firewall
-  systemctl enable --now openvpn-server@server || {
+  systemctl enable openvpn-server@server
+  systemctl restart openvpn-server@server || {
     journalctl -u openvpn-server@server -n 40 --no-pager >&2 || true
     exit 1
   }
