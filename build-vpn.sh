@@ -444,17 +444,19 @@ EOF
 setup_dnsmasq() {
   echo "--- Configuring dnsmasq ad-blocking (bound to localhost & tun0) ---"
   mkdir -p /etc/dnsmasq.d
+  rm -f /etc/dnsmasq.d/blocklist.hosts
 
+  local blocklist_file="/etc/dnsmasq-blocklist.hosts"
   local raw_hosts
   raw_hosts="$(mktemp /tmp/stevenblack.XXXXXX)"
   if secure_curl --connect-timeout 5 --max-time 20 \
     "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" -o "$raw_hosts"; then
-    grep -E '^0\.0\.0\.0 [a-zA-Z0-9.-]+$' "$raw_hosts" > /etc/dnsmasq.d/blocklist.hosts || true
-    chmod 644 /etc/dnsmasq.d/blocklist.hosts
-    echo "Loaded $(wc -l < /etc/dnsmasq.d/blocklist.hosts) blocked domains into /etc/dnsmasq.d/blocklist.hosts"
+    grep -E '^0\.0\.0\.0 [a-zA-Z0-9.-]+$' "$raw_hosts" > "$blocklist_file" || true
+    chmod 644 "$blocklist_file"
+    echo "Loaded $(wc -l < "$blocklist_file") blocked domains into ${blocklist_file}"
   else
     echo "WARNING: Failed to download ad-block hosts list; continuing without blocklist." >&2
-    : > /etc/dnsmasq.d/blocklist.hosts
+    : > "$blocklist_file"
   fi
   rm -rf "$raw_hosts"
 
@@ -463,7 +465,7 @@ setup_dnsmasq() {
   fi
 
   cat > /etc/dnsmasq.conf <<EOF
-conf-dir=/etc/dnsmasq.d,.rpmnew,.rpmsave,.rpmorig
+conf-dir=/etc/dnsmasq.d,*.conf
 EOF
 
   cat > /etc/dnsmasq.d/sevenminutevpn.conf <<EOF
@@ -475,7 +477,7 @@ server=${UPSTREAM_DNS_2}
 domain-needed
 bogus-priv
 stop-dns-rebind
-addn-hosts=/etc/dnsmasq.d/blocklist.hosts
+addn-hosts=${blocklist_file}
 cache-size=4096
 EOF
 
