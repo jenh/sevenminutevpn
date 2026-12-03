@@ -94,22 +94,37 @@ check_os_and_openssl() {
     exit 1
   fi
 
+  # Ensure swap exists on low-RAM hosts (e.g. 512 MB Lightsail) before dnf/gcc
+  local mem_kb
+  mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
+  if [ "$mem_kb" -lt 1572864 ] && [ "$(swapon --noheadings --show | wc -l)" -eq 0 ]; then
+    echo "--- Low-memory system (${mem_kb} kB RAM); creating 1.5 GB swapfile ---"
+    rm -f /swapfile
+    dd if=/dev/zero of=/swapfile bs=1M count=1536 status=none
+    chmod 600 /swapfile
+    mkswap /swapfile
+    swapon /swapfile
+    grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  fi
+
   echo "--- Updating Amazon Linux 2023 packages ---"
   dnf upgrade -y
+  dnf clean all
 
   echo "--- Installing build & runtime dependencies ---"
-  dnf install -y \
+  dnf install -y --setopt=install_weak_deps=False \
     gcc make autoconf automake libtool pkgconfig \
     openssl-devel libnl3-devel libcap-ng-devel systemd-devel \
     ca-certificates git python3 tar gzip xz nftables dnsmasq iproute
 
   # Avoid curl-minimal / gnupg2-minimal package conflicts on AL2023
   if ! command -v curl >/dev/null 2>&1; then
-    dnf install -y --allowerasing curl
+    dnf install -y --allowerasing --setopt=install_weak_deps=False curl
   fi
   if ! command -v gpg >/dev/null 2>&1; then
-    dnf install -y --allowerasing gnupg2
+    dnf install -y --allowerasing --setopt=install_weak_deps=False gnupg2
   fi
+  dnf clean all
 
   local ssl_ver
   ssl_ver="$(openssl version | awk '{print $2}')"
@@ -174,7 +189,15 @@ install_openvpn() {
     --disable-lzo \
     --disable-lz4
 
-  make -j"$(nproc)"
+  local mem_kb jobs
+  mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
+  if [ "$mem_kb" -lt 1572864 ]; then
+    jobs=1
+  else
+    jobs="$(nproc)"
+  fi
+
+  make -j"$jobs"
   make install
   popd >/dev/null
   rm -rf "$build_dir"
@@ -314,6 +337,7 @@ net.ipv4.conf.default.accept_redirects = 0
 net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 net.ipv4.icmp_echo_ignore_broadcasts = 1
+vm.swappiness = 10
 EOF
   sysctl --system
 

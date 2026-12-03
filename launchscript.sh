@@ -26,7 +26,20 @@ if [ "${ID:-}" != "amzn" ] || [ "${VERSION_ID:-}" != "2023" ]; then
   exit 1
 fi
 
-dnf install -y git
+# Low-memory instances (e.g. 512 MB Lightsail) lack swap and will OOM-kill dnf/gcc
+mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
+if [ "$mem_kb" -lt 1572864 ] && [ "$(swapon --noheadings --show | wc -l)" -eq 0 ]; then
+  echo "Low-RAM host (${mem_kb} kB); creating 1.5 GB swapfile..."
+  rm -f /swapfile
+  dd if=/dev/zero of=/swapfile bs=1M count=1536 status=none
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+dnf install -y --setopt=install_weak_deps=False git
+dnf clean all
 
 rm -rf "$INSTALL_DIR"
 git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
