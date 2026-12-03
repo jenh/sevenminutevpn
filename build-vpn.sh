@@ -256,8 +256,12 @@ install_openvpn() {
     fi
   done
 
-  if [ ! -f /usr/lib/systemd/system/openvpn-server@.service ] && [ -n "$unit_src" ]; then
+  # Remove any symlinked unit left by earlier runs (systemd refuses to enable symlinked units)
+  if [ -L /etc/systemd/system/openvpn-server@.service ]; then
     rm -f /etc/systemd/system/openvpn-server@.service
+  fi
+
+  if [ ! -f /usr/lib/systemd/system/openvpn-server@.service ] && [ -n "$unit_src" ]; then
     cp -f "$unit_src" /etc/systemd/system/openvpn-server@.service
     chmod 644 /etc/systemd/system/openvpn-server@.service
   fi
@@ -287,7 +291,7 @@ set_var EASYRSA_CURVE    "secp384r1"
 set_var EASYRSA_DIGEST   "sha384"
 set_var EASYRSA_CA_EXPIRE 3650
 set_var EASYRSA_CERT_EXPIRE 365
-set_var EASYRSA_CRL_DAYS 180
+set_var EASYRSA_CRL_DAYS 3650
 set_var EASYRSA_REQ_CN   "SevenMinuteVPN-CA"
 set_var EASYRSA_BATCH    "1"
 EOF
@@ -475,8 +479,14 @@ addn-hosts=/etc/dnsmasq.d/blocklist.hosts
 cache-size=4096
 EOF
 
-  systemctl enable --now dnsmasq
-  systemctl restart dnsmasq
+  systemctl enable --now dnsmasq || {
+    journalctl -u dnsmasq -n 40 --no-pager >&2 || true
+    exit 1
+  }
+  systemctl restart dnsmasq || {
+    journalctl -u dnsmasq -n 40 --no-pager >&2 || true
+    exit 1
+  }
 }
 
 install_helpers_and_initial_client() {
@@ -505,7 +515,10 @@ main() {
   install_openvpn
   setup_pki_and_server "$myip"
   setup_networking_and_firewall
-  systemctl enable --now openvpn-server@server
+  systemctl enable --now openvpn-server@server || {
+    journalctl -u openvpn-server@server -n 40 --no-pager >&2 || true
+    exit 1
+  }
   setup_dnsmasq
   install_helpers_and_initial_client "$myip"
 
