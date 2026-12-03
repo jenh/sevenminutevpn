@@ -4,3 +4,4 @@
 *.crt
 __pycache__/
 *.pyc
+*.epub

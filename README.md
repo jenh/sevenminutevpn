@@ -2,6 +2,8 @@
 
 Build a hardened, post-quantum **OpenVPN 2.7** server with DNS ad-blocking on **Amazon Linux 2023** (Amazon Lightsail or EC2) in minutes.
 
+> **Companion Book Note:** This repository began as the companion codebase for [The Seven Minute Server: Build Your Own VPN](https://www.amazon.com/Minute-Server-Build-Your-Own/dp/1545371016). `master` has been modernized for Amazon Linux 2023, OpenVPN 2.7, and post-quantum TLS 1.3 (`X25519MLKEM768`). If you are following the original book edition (Amazon Linux 2 / Ubuntu 16.04 / Apache config server / ChromeOS ONC), the exact original code is archived on the [`legacy-book-edition`](https://github.com/jenh/sevenminutevpn/tree/legacy-book-edition) branch (tag `v1-book`).
+
 ## Security Architecture
 
 - **Post-Quantum Key Exchange:** Compiles the latest stable **OpenVPN 2.7+** release (auto-discovered at deploy time and GPG-verified against OpenVPN's release signing key) linked against Amazon Linux 2023's **OpenSSL 3.5+** and strictly enforces **TLS 1.3** with **`X25519MLKEM768`** (`tls-groups X25519MLKEM768`) and `TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256`.
