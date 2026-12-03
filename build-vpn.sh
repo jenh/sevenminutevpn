@@ -290,6 +290,7 @@ set_var EASYRSA_ALGO     "ec"
 set_var EASYRSA_CURVE    "secp384r1"
 set_var EASYRSA_DIGEST   "sha384"
 set_var EASYRSA_CA_EXPIRE 3650
+# Server & client cert lifetime (days). Bump (e.g. 1825) if you don't plan to rebuild annually.
 set_var EASYRSA_CERT_EXPIRE 365
 set_var EASYRSA_CRL_DAYS 3650
 set_var EASYRSA_BATCH    "1"
@@ -325,6 +326,8 @@ EOF
   chown openvpn:openvpn /var/log/openvpn
   chmod 750 /var/log/openvpn
 
+  # Note: status + verb 3 log connection metadata/CIPHER lines for initial verification.
+  # Once tested, switch to 'verb 0' and remove 'status' in server.conf for minimal logging.
   cat > /etc/openvpn/server/server.conf <<EOF
 port 1194
 proto udp

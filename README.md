@@ -12,7 +12,7 @@ Build a hardened, post-quantum **OpenVPN 2.7** server with DNS ad-blocking on **
 - **Minimal Attack Surface:** **No web server** is installed. Client `.ovpn` profiles are written with `0600` permissions to `~/vpn-clients/` for retrieval via `scp` or SSH, and `sshd` is configured to prefer post-quantum key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512@openssh.com`).
 - **Host Firewall & DNS Privacy:** `nftables` enforces a default-deny inbound policy (only `22/tcp` and `1194/udp` exposed externally; `53` restricted to `tun*`), dynamically detects the primary network interface for NAT, and runs `dnsmasq` with StevenBlack's blocklist bound strictly to `127.0.0.1` and `10.8.0.1` without modifying `/etc/hosts`.
 
-> **Supported OS:** Amazon Linux 2023 on Amazon Lightsail and EC2. (`ubuntu-vpn.sh` is legacy and currently unmaintained.)
+> **Supported OS:** Amazon Linux 2023 on Amazon Lightsail and EC2. *(The legacy Ubuntu 16.04 script was removed from `master` and remains archived on [`legacy-book-edition`](https://github.com/jenh/sevenminutevpn/tree/legacy-book-edition).)*
 
 ---
 
@@ -32,25 +32,26 @@ Because the server strictly requires `X25519MLKEM768` + TLS 1.3 + `tls-crypt-v2`
 1. Log into [Amazon Lightsail](https://lightsail.aws.amazon.com) and click **Create instance**.
 2. Select **Linux/Unix** → **OS Only** → **Amazon Linux 2023**.
 3. Expand **Add launch script** and paste the contents of `launchscript.sh`.
-   - *(If testing a non-default branch before merging, add `export VPN_BRANCH=<branch-name>` right after `set -euo pipefail`.)*
+   - *(Optional: to pin a specific release tag or branch instead of tracking `master`, add `export VPN_BRANCH=<tag-or-branch>` right after `set -euo pipefail`.)*
 4. Name your instance and click **Create instance**.
-5. Go to **Manage → Networking → IPv4 Firewall** and add:
+5. *(Recommended)* Attach a **Lightsail Static IP** under **Networking**—without one, stopping and starting the instance changes its public IP and breaks existing `.ovpn` files.
+6. Go to **Manage → Networking → IPv4 Firewall** and add:
    - **Custom UDP** port **1194** (OpenVPN)
    - Keep **SSH (TCP 22)** enabled (restrict source IP to your own IP if possible!).
    - *(Port 443/HTTP is **not** required.)*
-6. SSH into the instance (`ec2-user`) and watch the build log until completion:
+7. SSH into the instance (`ec2-user`) and watch the build log until completion:
 
    ```bash
    sudo tail -f /var/log/sevenminutevpn-build.log
    ```
 
-7. Copy your initial client profile (`client1-<server_ip>.ovpn`) to your local machine with `scp`:
+8. Copy your initial client profile (`client1-<server_ip>.ovpn`) to your local machine with `scp`:
 
    ```bash
    scp ec2-user@<SERVER_IP>:~/vpn-clients/client1-<SERVER_IP>.ovpn .
    ```
 
-8. Import the `.ovpn` file into Tunnelblick or OpenVPN Connect and connect!
+9. Import the `.ovpn` file into Tunnelblick or OpenVPN Connect and connect!
 
 ### Option 2: Run Manually Over SSH
 
@@ -59,7 +60,7 @@ Because the server strictly requires `X25519MLKEM768` + TLS 1.3 + `tls-crypt-v2`
 
    ```bash
    sudo dnf install -y git
-   git clone https://github.com/jenh/sevenminutevpn.git /opt/sevenminutevpn
+   sudo git clone https://github.com/jenh/sevenminutevpn.git /opt/sevenminutevpn
    cd /opt/sevenminutevpn
    sudo ./build-vpn.sh
    ```
@@ -68,17 +69,20 @@ Because the server strictly requires `X25519MLKEM768` + TLS 1.3 + `tls-crypt-v2`
 
 ## Managing & Rotating Profiles
 
-`duplicate-cn` is enabled by default so you can import the single `client1-<SERVER_IP>.ovpn` profile onto all of your devices (laptops and phones) with no per-device labels stored on the server.
+`duplicate-cn` is enabled by default so you can share the single `client1-<SERVER_IP>.ovpn` profile across all of your devices (laptops and phones) with no per-device labels on the server.
 
-Once you've copied `client1-<SERVER_IP>.ovpn` off the server via `scp`, you can remove the server-side copy:
+> **Security Tradeoff:** Because `client1` is a shared bearer credential (with an unencrypted key + `tls-crypt-v2` key in one `.ovpn`), losing one device means revoking/rotating `client1` for **all** devices—or simply terminating the instance and spinning up a clean replacement in ~7 minutes. Certificates expire after 365 days; check expiration dates anytime with `sudo sevenminutevpn-client list`.
+
+Once you've copied `client1-<SERVER_IP>.ovpn` off the server via `scp`, you can remove the copy from `ec2-user`'s home directory (note that root-only PKI keys remain in `/etc/openvpn/easy-rsa/pki/`, so treat a compromised server as requiring a fresh instance):
 
 ```bash
 ssh ec2-user@<SERVER_IP> 'rm -f ~/vpn-clients/*.ovpn'
 ```
 
-If a device is ever lost and you need to rotate to a fresh shared profile:
+To rotate the shared profile (or check certificate expiration dates; `revoke` automatically restarts OpenVPN to drop any active session):
 
 ```bash
+sudo sevenminutevpn-client list
 sudo sevenminutevpn-client add client2
 sudo sevenminutevpn-client revoke client1
 ```
@@ -94,8 +98,23 @@ sudo sevenminutevpn-client revoke client1
   echo "<ELASTIC_IP>" | sudo tee /etc/openvpn/server/.public_ip
   ```
 
-### Verify Post-Quantum Handshake
+### Verify Post-Quantum Handshake & Minimize Logging
+
+Verify active post-quantum TLS 1.3 handshake (`X25519MLKEM768`) while `verb 3` is enabled:
 
 ```bash
 sudo journalctl -u openvpn-server@server -n 100 --no-pager | grep -iE "TLSv1.3|MLKEM|Control Channel"
 ```
+
+**OpenVPN verbosity & privacy:**
+- `dnsmasq` does not log DNS queries (`log-queries` is off), and `nftables` does not log packets.
+- OpenVPN starts with `verb 3` and `status /var/log/openvpn/openvpn-status.log 30` so you can verify `X25519MLKEM768` and troubleshoot initial connections (this logs connecting client IPs and timestamps, never visited websites).
+- Once everything is verified and working, drop OpenVPN logging to fatal errors only (`verb 0`) and disable the status file:
+
+  ```bash
+  sudo sed -i 's/^verb .*/verb 0/; /^status /d' /etc/openvpn/server/server.conf
+  sudo rm -f /var/log/openvpn/openvpn-status.log
+  sudo systemctl restart openvpn-server@server
+  ```
+
+  *(You can also set `verb 0` in your local `.ovpn` file; bump either back to `verb 3` temporarily if you ever need to troubleshoot.)*

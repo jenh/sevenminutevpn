@@ -116,7 +116,8 @@ case "$cmd" in
     rm -f "${PKI_DIR}/tls-crypt-v2/${client}.key"
     rm -f /home/*/vpn-clients/"${client}"-*.ovpn /root/vpn-clients/"${client}"-*.ovpn 2>/dev/null || true
 
-    echo "Client '${client}' revoked and CRL updated in ${SERVER_DIR}/crl.pem."
+    systemctl restart openvpn-server@server
+    echo "Client '${client}' revoked, CRL updated, and OpenVPN restarted to drop live sessions."
     ;;
 
   list)
@@ -124,8 +125,8 @@ case "$cmd" in
       echo "No PKI index found at ${PKI_DIR}/index.txt"
       exit 1
     fi
-    printf "%-8s %-20s %s\n" "STATUS" "CLIENT" "EXPIRES"
-    awk -F'\t' '$6 !~ /\/CN=server$/ {
+    printf "%-8s %-20s %s\n" "STATUS" "CERT_CN" "EXPIRES"
+    awk -F'\t' '{
       status = ($1 == "V") ? "VALID" : (($1 == "R") ? "REVOKED" : $1);
       cn = $6; sub(/^.*\/CN=/, "", cn);
       printf "%-8s %-20s %s\n", status, cn, $2

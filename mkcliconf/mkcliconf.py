@@ -76,6 +76,7 @@ persist-tun
 remote-cert-tls server
 tls-version-min 1.3
 data-ciphers {cfg['data-ciphers']}
+# Keep verb 3 while verifying setup; set verb 0 once tested for minimal client logging.
 verb 3
 
 <ca>
@@ -93,7 +94,8 @@ verb 3
 """
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-    fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(output_path, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out_fh:
         out_fh.write(profile)
 

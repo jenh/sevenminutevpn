@@ -43,6 +43,7 @@ dnf clean all
 
 rm -rf "$INSTALL_DIR"
 git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+echo "Checked out commit: $(git -C "$INSTALL_DIR" rev-parse HEAD)"
 chmod 755 "$INSTALL_DIR"/*.sh "$INSTALL_DIR"/mkcliconf/*.py
 
 cd "$INSTALL_DIR"
