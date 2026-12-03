@@ -60,6 +60,14 @@ validate_ipv4() {
   return 0
 }
 
+secure_curl() {
+  local tls_flag="--tlsv1.3"
+  if ! curl --version 2>/dev/null | grep -qi "OpenSSL"; then
+    tls_flag="--tlsv1.2"
+  fi
+  curl -fsSL --proto '=https' "$tls_flag" "$@"
+}
+
 detect_public_ip() {
   local ip=""
   local token=""
@@ -73,7 +81,7 @@ detect_public_ip() {
       "http://169.254.169.254/latest/meta-data/public-ipv4" 2>/dev/null || true)"
   fi
   if ! validate_ipv4 "${ip:-}"; then
-    ip="$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 10 \
+    ip="$(secure_curl --connect-timeout 5 --max-time 10 \
       "https://checkip.amazonaws.com" 2>/dev/null | tr -d '[:space:]' || true)"
   fi
   if ! validate_ipv4 "${ip:-}"; then
@@ -145,7 +153,7 @@ resolve_openvpn_version() {
     return 0
   fi
   local latest=""
-  latest="$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 10 \
+  latest="$(secure_curl --connect-timeout 5 --max-time 10 \
     "https://api.github.com/repos/OpenVPN/openvpn/releases/latest" 2>/dev/null \
     | python3 -c "import json,sys; print(json.load(sys.stdin).get('tag_name','').lstrip('v'))" 2>/dev/null || true)"
   if [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -171,17 +179,17 @@ install_openvpn() {
   local sigfile="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz.asc"
   local keyfile="${build_dir}/openvpn-release.asc"
 
-  if ! curl -fsSL --proto '=https' --tlsv1.2 "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"; then
-    curl -fsSL --proto '=https' --tlsv1.2 "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"
+  if ! secure_curl "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"; then
+    secure_curl "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"
   fi
-  if ! curl -fsSL --proto '=https' --tlsv1.2 "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"; then
-    curl -fsSL --proto '=https' --tlsv1.2 "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"
+  if ! secure_curl "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"; then
+    secure_curl "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"
   fi
 
   # Fetch OpenVPN Security Mailing List signing key over HTTPS
-  if ! curl -fsSL --proto '=https' --tlsv1.2 \
+  if ! secure_curl \
     "https://keys.openpgp.org/vks/v1/by-fingerprint/${OPENVPN_GPG_FPR}" -o "$keyfile"; then
-    curl -fsSL --proto '=https' --tlsv1.2 \
+    secure_curl \
       "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${OPENVPN_GPG_FPR}" -o "$keyfile"
   fi
 
@@ -420,7 +428,7 @@ setup_dnsmasq() {
 
   local raw_hosts
   raw_hosts="$(mktemp /tmp/stevenblack.XXXXXX)"
-  if curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 20 \
+  if secure_curl --connect-timeout 5 --max-time 20 \
     "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" -o "$raw_hosts"; then
     grep -E '^0\.0\.0\.0 [a-zA-Z0-9.-]+$' "$raw_hosts" > /etc/dnsmasq.d/blocklist.hosts || true
     chmod 644 /etc/dnsmasq.d/blocklist.hosts
