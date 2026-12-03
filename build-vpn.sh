@@ -347,7 +347,7 @@ data-ciphers AES-256-GCM:CHACHA20-POLY1305
 allow-compression no
 
 server 10.8.0.0 255.255.255.0
-ifconfig-pool-persist /var/log/openvpn/ipp.txt
+duplicate-cn
 
 push "redirect-gateway def1 bypass-dhcp"
 push "dhcp-option DNS 10.8.0.1"
