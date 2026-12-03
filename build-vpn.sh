@@ -166,85 +166,100 @@ resolve_openvpn_version() {
 
 install_openvpn() {
   resolve_openvpn_version
-  echo "--- Downloading and verifying OpenVPN ${OPENVPN_VERSION} ---"
-  local build_dir
-  build_dir="$(mktemp -d /tmp/openvpn-build.XXXXXX)"
-  local gnupg_home="${build_dir}/gnupg"
-  mkdir -p "$gnupg_home"
-  chmod 700 "$gnupg_home"
-
-  local sw_url="https://swupdate.openvpn.org/community/releases"
-  local gh_url="https://github.com/OpenVPN/openvpn/releases/download/v${OPENVPN_VERSION}"
-  local tarball="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz"
-  local sigfile="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz.asc"
-  local keyfile="${build_dir}/openvpn-release.asc"
-
-  if ! secure_curl "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"; then
-    secure_curl "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"
-  fi
-  if ! secure_curl "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"; then
-    secure_curl "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"
-  fi
-
-  # Fetch OpenVPN Security Mailing List signing key over HTTPS
-  if ! secure_curl \
-    "https://keys.openpgp.org/vks/v1/by-fingerprint/${OPENVPN_GPG_FPR}" -o "$keyfile"; then
-    secure_curl \
-      "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${OPENVPN_GPG_FPR}" -o "$keyfile"
-  fi
-
-  GNUPGHOME="$gnupg_home" gpg --batch --import "$keyfile"
-
-  local imported_fpr
-  imported_fpr="$(GNUPGHOME="$gnupg_home" gpg --batch --with-colons --fingerprint "$OPENVPN_GPG_FPR" \
-    | awk -F: '/^fpr:/ && !found {print $10; found=1}')"
-  if [ "$imported_fpr" != "$OPENVPN_GPG_FPR" ]; then
-    echo "ERROR: GPG key fingerprint mismatch! Expected $OPENVPN_GPG_FPR, got ${imported_fpr:-none}." >&2
-    rm -rf "$build_dir"
-    exit 1
-  fi
-
-  GNUPGHOME="$gnupg_home" gpg --batch --verify "$sigfile" "$tarball"
-  echo "GPG signature verified for openvpn-${OPENVPN_VERSION}.tar.gz"
-
-  tar -xzf "$tarball" -C "$build_dir"
-  pushd "${build_dir}/openvpn-${OPENVPN_VERSION}" >/dev/null
-
-  CFLAGS="-O2 -pipe -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
-  LDFLAGS="-pie -Wl,-z,relro,-z,now" \
-  ./configure \
-    --prefix=/usr/local \
-    --sysconfdir=/etc/openvpn \
-    --enable-systemd \
-    --enable-dco \
-    --disable-lzo \
-    --disable-lz4
-
-  local mem_kb jobs
-  mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
-  if [ "$mem_kb" -lt 1572864 ]; then
-    jobs=1
+  if [ "${FORCE_REBUILD:-0}" != "1" ] && \
+     /usr/local/sbin/openvpn --version 2>/dev/null | grep -q "^OpenVPN ${OPENVPN_VERSION} "; then
+    echo "--- OpenVPN ${OPENVPN_VERSION} already installed; skipping rebuild ---"
   else
-    jobs="$(nproc)"
+    echo "--- Downloading and verifying OpenVPN ${OPENVPN_VERSION} ---"
+    local build_dir
+    build_dir="$(mktemp -d /tmp/openvpn-build.XXXXXX)"
+    local gnupg_home="${build_dir}/gnupg"
+    mkdir -p "$gnupg_home"
+    chmod 700 "$gnupg_home"
+
+    local sw_url="https://swupdate.openvpn.org/community/releases"
+    local gh_url="https://github.com/OpenVPN/openvpn/releases/download/v${OPENVPN_VERSION}"
+    local tarball="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz"
+    local sigfile="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz.asc"
+    local keyfile="${build_dir}/openvpn-release.asc"
+
+    if ! secure_curl "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"; then
+      secure_curl "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"
+    fi
+    if ! secure_curl "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"; then
+      secure_curl "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"
+    fi
+
+    # Fetch OpenVPN Security Mailing List signing key over HTTPS
+    if ! secure_curl \
+      "https://keys.openpgp.org/vks/v1/by-fingerprint/${OPENVPN_GPG_FPR}" -o "$keyfile"; then
+      secure_curl \
+        "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${OPENVPN_GPG_FPR}" -o "$keyfile"
+    fi
+
+    GNUPGHOME="$gnupg_home" gpg --batch --import "$keyfile"
+
+    local imported_fpr
+    imported_fpr="$(GNUPGHOME="$gnupg_home" gpg --batch --with-colons --fingerprint "$OPENVPN_GPG_FPR" \
+      | awk -F: '/^fpr:/ && !found {print $10; found=1}')"
+    if [ "$imported_fpr" != "$OPENVPN_GPG_FPR" ]; then
+      echo "ERROR: GPG key fingerprint mismatch! Expected $OPENVPN_GPG_FPR, got ${imported_fpr:-none}." >&2
+      rm -rf "$build_dir"
+      exit 1
+    fi
+
+    GNUPGHOME="$gnupg_home" gpg --batch --verify "$sigfile" "$tarball"
+    echo "GPG signature verified for openvpn-${OPENVPN_VERSION}.tar.gz"
+
+    tar -xzf "$tarball" -C "$build_dir"
+    pushd "${build_dir}/openvpn-${OPENVPN_VERSION}" >/dev/null
+
+    CFLAGS="-O2 -pipe -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
+    LDFLAGS="-pie -Wl,-z,relro,-z,now" \
+    ./configure \
+      --prefix=/usr/local \
+      --sysconfdir=/etc/openvpn \
+      --enable-systemd \
+      --enable-dco \
+      --disable-lzo \
+      --disable-lz4
+
+    local mem_kb jobs
+    mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
+    if [ "$mem_kb" -lt 1572864 ]; then
+      jobs=1
+    else
+      jobs="$(nproc)"
+    fi
+
+    make -j"$jobs"
+    make install
+    popd >/dev/null
+    rm -rf "$build_dir"
+
+    /usr/local/sbin/openvpn --version
   fi
-
-  make -j"$jobs"
-  make install
-  popd >/dev/null
-  rm -rf "$build_dir"
-
-  /usr/local/sbin/openvpn --version
 
   # Ensure unprivileged openvpn service account exists
   if ! id openvpn >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /sbin/nologin openvpn
   fi
 
-  # Ensure systemd sees openvpn-server@.service
-  if [ ! -f /usr/lib/systemd/system/openvpn-server@.service ] && \
-     [ -f /usr/local/lib/systemd/system/openvpn-server@.service ]; then
-    ln -sf /usr/local/lib/systemd/system/openvpn-server@.service \
-      /etc/systemd/system/openvpn-server@.service
+  # Ensure systemd sees openvpn-server@.service as a regular unit file (symlinks fail systemctl enable)
+  local unit_src=""
+  for candidate in \
+    /usr/local/lib/systemd/system/openvpn-server@.service \
+    /usr/local/lib64/systemd/system/openvpn-server@.service; do
+    if [ -f "$candidate" ]; then
+      unit_src="$candidate"
+      break
+    fi
+  done
+
+  if [ ! -f /usr/lib/systemd/system/openvpn-server@.service ] && [ -n "$unit_src" ]; then
+    rm -f /etc/systemd/system/openvpn-server@.service
+    cp -f "$unit_src" /etc/systemd/system/openvpn-server@.service
+    chmod 644 /etc/systemd/system/openvpn-server@.service
   fi
   systemctl daemon-reload
 }
