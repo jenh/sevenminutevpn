@@ -10,7 +10,8 @@ set -euo pipefail
 # - Outputs client .ovpn profiles to /home/<user>/vpn-clients (no web server)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OPENVPN_VERSION="${OPENVPN_VERSION:-2.7.10}"
+OPENVPN_FALLBACK_VERSION="2.7.10"
+OPENVPN_VERSION="${OPENVPN_VERSION:-}"
 OPENVPN_GPG_FPR="F554A3687412CFFEBDEFE0A312F5F7B42F2B01E7"
 EASYRSA_TAG="${EASYRSA_TAG:-v3.2.7}"
 UPSTREAM_DNS_1="${VPN_UPSTREAM_DNS_1:-1.1.1.1}"
@@ -114,7 +115,7 @@ check_os_and_openssl() {
   echo "--- Installing build & runtime dependencies ---"
   dnf install -y --setopt=install_weak_deps=False \
     gcc make autoconf automake libtool pkgconfig \
-    openssl-devel libnl3-devel libcap-ng-devel systemd-devel \
+    openssl-devel libnl3-devel libcap-ng-devel pam-devel systemd-devel \
     ca-certificates git python3 tar gzip xz nftables dnsmasq iproute
 
   # Avoid curl-minimal / gnupg2-minimal package conflicts on AL2023
@@ -139,7 +140,24 @@ check_os_and_openssl() {
   fi
 }
 
+resolve_openvpn_version() {
+  if [ -n "$OPENVPN_VERSION" ]; then
+    return 0
+  fi
+  local latest=""
+  latest="$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 10 \
+    "https://api.github.com/repos/OpenVPN/openvpn/releases/latest" 2>/dev/null \
+    | python3 -c "import json,sys; print(json.load(sys.stdin).get('tag_name','').lstrip('v'))" 2>/dev/null || true)"
+  if [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    OPENVPN_VERSION="$latest"
+  else
+    echo "WARNING: Could not query latest OpenVPN release; falling back to ${OPENVPN_FALLBACK_VERSION}." >&2
+    OPENVPN_VERSION="$OPENVPN_FALLBACK_VERSION"
+  fi
+}
+
 install_openvpn() {
+  resolve_openvpn_version
   echo "--- Downloading and verifying OpenVPN ${OPENVPN_VERSION} ---"
   local build_dir
   build_dir="$(mktemp -d /tmp/openvpn-build.XXXXXX)"
@@ -147,13 +165,18 @@ install_openvpn() {
   mkdir -p "$gnupg_home"
   chmod 700 "$gnupg_home"
 
-  local base_url="https://swupdate.openvpn.org/community/releases"
+  local sw_url="https://swupdate.openvpn.org/community/releases"
+  local gh_url="https://github.com/OpenVPN/openvpn/releases/download/v${OPENVPN_VERSION}"
   local tarball="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz"
   local sigfile="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz.asc"
   local keyfile="${build_dir}/openvpn-release.asc"
 
-  curl -fsSL --proto '=https' --tlsv1.2 "${base_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"
-  curl -fsSL --proto '=https' --tlsv1.2 "${base_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"
+  if ! curl -fsSL --proto '=https' --tlsv1.2 "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"; then
+    curl -fsSL --proto '=https' --tlsv1.2 "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"
+  fi
+  if ! curl -fsSL --proto '=https' --tlsv1.2 "${sw_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"; then
+    curl -fsSL --proto '=https' --tlsv1.2 "${gh_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"
+  fi
 
   # Fetch OpenVPN Security Mailing List signing key over HTTPS
   if ! curl -fsSL --proto '=https' --tlsv1.2 \

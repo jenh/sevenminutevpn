@@ -4,7 +4,7 @@ Build a hardened, post-quantum **OpenVPN 2.7** server with DNS ad-blocking on **
 
 ## Security Architecture
 
-- **Post-Quantum Key Exchange:** Compiles **OpenVPN 2.7.10** (GPG-verified against OpenVPN's release signing key) linked against Amazon Linux 2023's **OpenSSL 3.5+** and strictly enforces **TLS 1.3** with **`X25519MLKEM768`** (`tls-groups X25519MLKEM768`) and `TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256`.
+- **Post-Quantum Key Exchange:** Compiles the latest stable **OpenVPN 2.7+** release (auto-discovered at deploy time and GPG-verified against OpenVPN's release signing key) linked against Amazon Linux 2023's **OpenSSL 3.5+** and strictly enforces **TLS 1.3** with **`X25519MLKEM768`** (`tls-groups X25519MLKEM768`) and `TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256`.
 - **Quantum-Resistant Control Channel:** Uses **`tls-crypt-v2`** with unique per-client wrapped keys (hiding TLS handshakes, preventing DoS/port-scanning, and wrapping handshakes in 256-bit symmetric encryption).
 - **Modern PKI & Data Channel:** Uses **ECDSA (`secp384r1` / SHA-384)** via pinned Easy-RSA `v3.2.7`, **AES-256-GCM / ChaCha20-Poly1305** AEAD data ciphers, compression disabled (`allow-compression no`), per-client certificates (`duplicate-cn` disabled), and an active CRL (`crl-verify`).
 - **Minimal Attack Surface:** **No web server** is installed. Client `.ovpn` profiles are written with `0600` permissions to `~/vpn-clients/` for retrieval via `scp` or SSH.
