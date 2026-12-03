@@ -1,269 +1,458 @@
 #!/bin/bash
+set -euo pipefail
 
-# DIY VPN and Web server: Installs OpenVPN & Apache on CentOS-based
-# systems. Tested on Lightsail; be sure to open ports: UDP 1194 & TCP 443.
-# Client configuration files (ovpn, ONC, p12) placed at https://IP/downloads
-# (self-signed cert); username is vpn, password is dropped in ec2-user's home
-# directory (.web). Usage: cd sevenminutevpn && sudo ./build-vpn.sh or
-# paste launchscript.sh into your EC2 user-data/Lightsail launch script
-# window.
+# Hardened Post-Quantum OpenVPN 2.7 installer for Amazon Linux 2023 (EC2 & Lightsail).
+# - Compiles OpenVPN 2.7.10 from GPG-verified source against AL2023 OpenSSL 3.5+
+# - Enforces TLS 1.3 + X25519MLKEM768 hybrid post-quantum key exchange
+# - Uses tls-crypt-v2 (per-client wrapped keys) + ECDSA secp384r1 PKI + CRL
+# - Configures nftables default-deny firewall + dynamic-interface NAT
+# - Configures dnsmasq ad-blocking bound strictly to localhost and tun0
+# - Outputs client .ovpn profiles to /home/<user>/vpn-clients (no web server)
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OPENVPN_VERSION="${OPENVPN_VERSION:-2.7.10}"
+OPENVPN_GPG_FPR="F554A3687412CFFEBDEFE0A312F5F7B42F2B01E7"
+EASYRSA_TAG="${EASYRSA_TAG:-v3.2.7}"
+UPSTREAM_DNS_1="${VPN_UPSTREAM_DNS_1:-1.1.1.1}"
+UPSTREAM_DNS_2="${VPN_UPSTREAM_DNS_2:-9.9.9.9}"
+INITIAL_CLIENT="${VPN_INITIAL_CLIENT:-client1}"
+LOG="/var/log/sevenminutevpn-build.log"
 
-# Set path
-export STARTDIR=`pwd`
-echo $STARTDIR
+umask 022
 
-# Set log file
-LOG=/tmp/.build-vpn.log`date +%s`
-
-exec > >(tee -a $LOG) 2>&1
-
-if [ "$EUID" -ne 0 ]
-  then echo "Script must be run as root. Usage: sudo ./build-vpn.sh"
-  exit
+if [ "$EUID" -ne 0 ]; then
+  echo "ERROR: Script must be run as root. Usage: sudo ./build-vpn.sh" >&2
+  exit 1
 fi
 
-export logname=`logname`
+touch "$LOG"
+chmod 600 "$LOG"
+exec > >(tee -a "$LOG") 2>&1
 
-# If we're running from the command line, figure out logged-in user for .web
-# file. If we're running from user-data on ec2, logname doesn't work, so we'll
-# use ec2-user, ec2's default Amazon AMI user.
+echo "=== SevenMinuteVPN AL2023 Hardened Post-Quantum Setup ==="
+echo "Logging to: $LOG"
 
-if [ -z $logname ];
-then
-  export logname="ec2-user"
-  echo Will place download password at /home/$logname/.web
-fi
-
-# Are we systemdable?
-hostnamectl=`hostnamectl`;if [ -z "$hostnamectl" ]; then systemd="false"; else systemd="true"; fi
-
-echo "systemd status is $systemd"
-
-printf "************************************************************\n"
-printf "* Starting install. Output and errors logged to            *\n"
-printf "* /tmp/$LOG.                                               *\n"
-printf "************************************************************\n"
-printf "\n\n"
-printf "*******************\n"
-printf "* Updating system *\n"
-printf "*******************\n"
-printf "\n\n"
-
-sudo yum -y update
-
-printf "**********************\n"
-printf "* Installing OpenVPN *\n"
-printf "**********************\n"
-printf "\n\n"
-# Fix CVE-2017-7479, no longer taking Amazon's base install
-# Build rpm from 2.4.7 source
-
-sudo yum -y install gcc rpm-build openssl-devel lzo-devel pam-devel git
-
-cd $STARTDIR && wget https://swupdate.openvpn.org/community/releases/openvpn-2.4.7.tar.gz
-
-if [[ $systemd = "true" ]];
-then
-  cd $STARTDIR && rpmbuild -tb openvpn-2.4.7.tar.gz --with="enablesystemd=yes"
+# Determine unprivileged user for delivering .ovpn client profiles
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] && id "$SUDO_USER" >/dev/null 2>&1; then
+  TARGET_USER="$SUDO_USER"
+elif id ec2-user >/dev/null 2>&1; then
+  TARGET_USER="ec2-user"
 else
-  cd $STARTDIR && rpmbuild -tb openvpn-2.4.7.tar.gz
-fi 
-
-sudo rpm -ivh ~/rpmbuild/RPMS/x86_64/openvpn-2.4.7-1.x86_64.rpm
-
-printf "*****************************\n"
-printf "* Adding OpenVPN to startup *\n"
-printf "*****************************\n"
-printf "\n\n"
-
-sudo chkconfig openvpn on
-
-printf "*************************************\n"
-printf "* Installing git & cloning easy-rsa *\n"
-printf "*************************************\n"
-printf "\n\n"
-
-sudo yum -y install git
-git clone https://github.com/OpenVPN/easy-rsa.git
-
-# Copy easy-rsa over & delete it from local
-sudo cp -r easy-rsa/easyrsa3 /etc/openvpn/easy-rsa
-rm -r $STARTDIR/easy-rsa
-
-# Move vars, find public IP and put it in there, set easy-rsa home directory
-sudo cp /etc/openvpn/easy-rsa/vars.example /etc/openvpn/easy-rsa/vars
-myip=$(curl checkip.amazonaws.com)
-
-printf "********************************\n"
-printf "* Setting server name to $myip *\n"
-printf "********************************\n"
-printf "\n\n"
-
-sudo sed -i 's/$PWD/\/etc\/openvpn\/easy-rsa/g' /etc/openvpn/easy-rsa/vars
-sudo echo "set_var EASYRSA_REQ_CN ${myip}" >> /etc/openvpn/easy-rsa/vars
-sudo sed -i "s/^#set_var EASYRSA\t/set_var\t EASYRSA\t/g" /etc/openvpn/easy-rsa/vars
-sudo sed -i "s/^#set_var\ EASYRSA_PKI/set_var\ EASYRSA_PKI/g" /etc/openvpn/easy-rsa/vars
-
-printf "***************************************\n"
-printf "* Building CA and generating certs... *\n"
-printf "***************************************\n"
-printf "\n\n"
-sudo /etc/openvpn/easy-rsa/easyrsa init-pki
-sudo mv /tmp/sevenminutevpn/pki /etc/openvpn/easy-rsa/
-sudo /etc/openvpn/easy-rsa/easyrsa --batch build-ca nopass
-sudo sed -i 's/^set_var EASYRSA_REQ_CN/#set_var EASYRSA_REQ_CN/g' /etc/openvpn/easy-rsa/vars
-echo yes |sudo /etc/openvpn/easy-rsa/easyrsa build-server-full server nopass
-sudo /etc/openvpn/easy-rsa/easyrsa gen-dh
-echo yes |sudo /etc/openvpn/easy-rsa/easyrsa build-client-full client nopass
-sudo /usr/sbin/openvpn --genkey --secret /etc/openvpn/easy-rsa/ta.key
-
-# Oh so ugly; PAM auth is disabled, disable and adduser nologin if you want to use it
-# From a good server.conf, you can get this from:
-# awk  '!/^;|^#|^\s*$/' server.conf |awk '{printf "%s\\n",$0}' |sed 's/"/\\"/g'
-
-printf "**********************************\n"
-printf "* Building base server.conf file *\n"
-printf "**********************************\n"
-printf "\n\n"
-
-# OpenVPN 2.4 options
-sudo printf "port 1194\nproto udp\nproto udp6\ndev tun\nca /etc/openvpn/easy-rsa/pki/ca.crt\ncert /etc/openvpn/easy-rsa/pki/issued/server.crt\nkey /etc/openvpn/easy-rsa/pki/private/server.key\ndh /etc/openvpn/easy-rsa/pki/dh.pem\nserver 10.8.0.0 255.255.255.0\nifconfig-ipv6 2001:db8:0:123::1 2001:db8:0:123::2\nifconfig-pool-persist ipp.txt\npush \"redirect-gateway def1 bypass-dhcp\"\npush \"redirect-gateway ipv6\"\npush \"route-ipv6 2001:db8:0:abc::/64\"\npush \"route-ipv6 2000::/3\"\npush \"dhcp-option DNS 10.8.0.1\"\npush \"dhcp-option DNS 208.67.222.222\"\npush \"dhcp-option DNS 208.67.220.220\"\nduplicate-cn\nkeepalive 10 120\ntls-auth /etc/openvpn/easy-rsa/ta.key 0\ncipher AES-256-CBC\nuser nobody\ngroup nobody\npersist-key\npersist-tun\nstatus openvpn-status.log\nverb 3\nexplicit-exit-notify 1\ntls-version-min 1.2\nauth SHA256\ntls-cipher TLS-ECDHE-RSA-WITH-AES-256-GCM-SHA384:TLS-ECDHE-ECDSA-WITH-AES-256-GCM-SHA384:TLS-ECDHE-RSA-WITH-AES-256-CBC-SHA384:TLS-DHE-RSA-WITH-AES-256-GCM-SHA384:TLS-DHE-RSA-WITH-AES-256-CBC-SHA\n#plugin plugin /usr/lib64/openvpn/plugins/openvpn-plugin-auth-pam.so login" >> /etc/openvpn/server.conf
-
-# OpenVPN 2.3 options
-#sudo printf "port 1194\nproto udp\ndev tun\nca /etc/openvpn/easy-rsa/pki/ca.crt\nkey /etc/openvpn/easy-rsa/pki/private/server.key\ncert /etc/openvpn/easy-rsa/pki/issued/server.crt\ndh /etc/openvpn/easy-rsa/pki/dh.pem\nserver 10.8.0.0 255.255.255.0\nifconfig-pool-persist ipp.txt\npush \"redirect-gateway def1 bypass-dhcp\"\npush \"dhcp-option DNS 10.8.0.1\"\npush \"dhcp-option DNS 208.67.222.222\"\npush \"dhcp-option DNS 208.67.220.220\"\nduplicate-cn\nkeepalive 10 60\ntls-version-min 1.2 #Note: Disable if you support Chromebooks\ntls-cipher TLS-DHE-RSA-WITH-AES-256-GCM-SHA384:TLS-DHE-RSA-WITH-AES-256-CBC-SHA\ncipher AES-256-CBC\ntls-auth /etc/openvpn/easy-rsa/ta.key 0\ncomp-lzo\nuser nobody\ngroup nobody\npersist-key\npersist-tun\nstatus openvpn-status.log\nlog /var/log/openvpn.log\nverb 3\nauth SHA256\nserver-ipv6 2001:db8:0:123::/64\ntun-ipv6\npush tun-ipv6\nifconfig-ipv6 2001:db8:0:123::1 2001:db8:0:123::2\npush \"route-ipv6 2001:db8:0:abc::/64\"\npush \"route-ipv6 2000::/3\"\nproto udp6\n#plugin /usr/lib64/openvpn/plugin/lib/openvpn-auth-pam.so login" >> /etc/openvpn/server.conf
-
-# Set up NAT
-printf "**********************\n"
-printf "* Setting up routing *\n"
-printf "**********************\n"
-printf "\n\n"
-
-# For Amazon Linux 2:
-sudo yum -y install iptables-services
-
-sudo iptables -t nat -A POSTROUTING -s 10.8.0.0/24 -o eth0 -j MASQUERADE
-sudo service iptables save
-sudo service iptables restart
-
-# Enable IP forwarding
-
-if [[ $systemd = "true" ]];
-then
-  sudo echo "net.ipv4.ip_forward = 1" >> /tmp/11-sysctl.conf
-  sudo mv /tmp/11-sysctl.conf /etc/sysctl.d/11-sysctl.conf
-  sudo sysctl --system
-else
-  sudo sed -i "s/net.ipv4.ip_forward = 0/net.ipv4.ip_forward = 1/g" /etc/sysctl.conf
-  sudo sysctl -p
+  TARGET_USER="root"
 fi
 
-printf "********************\n"
-printf "* Starting OpenVPN *\n"
-printf "********************\n"
-printf "\n\n"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+CLIENT_OUT_DIR="${TARGET_HOME}/vpn-clients"
 
-sudo service openvpn start
-printf "******************************\n"
-printf "* Installing Apache HTTP 2.4 *\n"
-printf "******************************\n"
-printf "\n\n"
+validate_ipv4() {
+  local ip="$1"
+  if [[ ! "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    return 1
+  fi
+  local IFS='.'
+  read -r o1 o2 o3 o4 <<<"$ip"
+  for o in "$o1" "$o2" "$o3" "$o4"; do
+    if (( o < 0 || o > 255 )); then
+      return 1
+    fi
+  done
+  return 0
+}
 
-# Amazon Linux 2 has Apache 2.4 in httpd; 2018-03 image is httpd24
+detect_public_ip() {
+  local ip=""
+  local token=""
+  # Prefer IMDSv2 when running on EC2/Lightsail
+  token="$(curl -fsS --connect-timeout 2 --max-time 4 -X PUT \
+    -H "X-aws-ec2-metadata-token-ttl-seconds: 60" \
+    "http://169.254.169.254/latest/api/token" 2>/dev/null || true)"
+  if [ -n "$token" ]; then
+    ip="$(curl -fsS --connect-timeout 2 --max-time 4 \
+      -H "X-aws-ec2-metadata-token: ${token}" \
+      "http://169.254.169.254/latest/meta-data/public-ipv4" 2>/dev/null || true)"
+  fi
+  if ! validate_ipv4 "${ip:-}"; then
+    ip="$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 10 \
+      "https://checkip.amazonaws.com" 2>/dev/null | tr -d '[:space:]' || true)"
+  fi
+  if ! validate_ipv4 "${ip:-}"; then
+    echo "ERROR: Could not determine a valid public IPv4 address (got '${ip:-empty}')." >&2
+    exit 1
+  fi
+  echo "$ip"
+}
 
-if `yum search httpd24 |grep -q matched`
-then
-    echo "We have a 2.4 package, install 2.4."
-    sudo yum -y install httpd24
-    sudo chkconfig httpd on
-    sudo yum -y install mod24_ssl
-else
-    echo "We do not see a 2.4 package, httpd is likely latest"
-    sudo yum -y install httpd
-    sudo chkconfig httpd on
-    sudo yum -y install mod_ssl
-fi
+check_os_and_openssl() {
+  if [ ! -r /etc/os-release ]; then
+    echo "ERROR: Cannot read /etc/os-release." >&2
+    exit 1
+  fi
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  if [ "${ID:-}" != "amzn" ] || [ "${VERSION_ID:-}" != "2023" ]; then
+    echo "ERROR: Detected '${PRETTY_NAME:-unknown}'. Only Amazon Linux 2023 is supported." >&2
+    exit 1
+  fi
 
-#For Amazon Lightsail Linux AMI
+  echo "--- Updating Amazon Linux 2023 packages ---"
+  dnf upgrade -y
 
-printf "*******************************\n"
-printf "* Installing Self-Signed Cert *\n"
-printf "*******************************\n"
-printf "\n\n"
+  echo "--- Installing build & runtime dependencies ---"
+  dnf install -y \
+    gcc make autoconf automake libtool pkgconfig \
+    openssl-devel libnl3-devel libcap-ng-devel systemd-devel \
+    ca-certificates git python3 tar gzip xz nftables dnsmasq iproute
 
-sudo openssl req -new -newkey rsa:4096 -sha256 -days 365 -nodes -x509 -keyout /etc/pki/tls/private/localhost.key -out /etc/pki/tls/certs/localhost.crt -subj "/CN=$myip/"
+  # Avoid curl-minimal / gnupg2-minimal package conflicts on AL2023
+  if ! command -v curl >/dev/null 2>&1; then
+    dnf install -y --allowerasing curl
+  fi
+  if ! command -v gpg >/dev/null 2>&1; then
+    dnf install -y --allowerasing gnupg2
+  fi
 
-printf "****************************************************************\n"
-printf "* Updating Apache config. Adding server name and virtual host. *\n"
-printf "* Disabling server sig, module advertisement, setting noindex  *\n"
-printf "* for robots. Redirect all http connections to https. Add ovpn *\n"
-printf "* mimetype logic for mobile device downloads.                  *\n"
-printf "****************************************************************\n"
-printf "\n\n"
+  local ssl_ver
+  ssl_ver="$(openssl version | awk '{print $2}')"
+  echo "Detected OpenSSL version: $ssl_ver"
+  if ! awk -v v="$ssl_ver" 'BEGIN {
+    split(v, a, ".");
+    if (a[1] > 3 || (a[1] == 3 && a[2] >= 5)) exit 0;
+    exit 1;
+  }'; then
+    echo "ERROR: OpenSSL >= 3.5 is required for native X25519MLKEM768 (found $ssl_ver)." >&2
+    exit 1
+  fi
+}
 
-sudo sed -i "s/#ServerName www.example.com:80/ServerName $myip/g" /etc/httpd/conf/httpd.conf
+install_openvpn() {
+  echo "--- Downloading and verifying OpenVPN ${OPENVPN_VERSION} ---"
+  local build_dir
+  build_dir="$(mktemp -d /tmp/openvpn-build.XXXXXX)"
+  local gnupg_home="${build_dir}/gnupg"
+  mkdir -p "$gnupg_home"
+  chmod 700 "$gnupg_home"
 
-sudo printf "\n<VirtualHost *:80>\nServerName $myip\nRedirect / https://$myip/\n</VirtualHost>\n<VirtualHost *:443>\nServerName $myip\nSSLCertificateFile /etc/pki/tls/certs/localhost.crt\nSSLCertificateKeyFile /etc/pki/tls/private/localhost.key\n</VirtualHost>\n\nServerSignature Off\nServerTokens Prod\nHeader set X-Robots-Tag \"noindex\"\n\n<IfModule headers_module>\n<FilesMatch \".(ovpn|onc)$\">\nHeader Set Content-type application/x-openvpn-profile\n</FilesMatch>\n</IfModule>" >> /etc/httpd/conf/httpd.conf
+  local base_url="https://swupdate.openvpn.org/community/releases"
+  local tarball="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz"
+  local sigfile="${build_dir}/openvpn-${OPENVPN_VERSION}.tar.gz.asc"
+  local keyfile="${build_dir}/openvpn-release.asc"
 
-printf "******************************************************************\n"
-printf "* Generating client config download directory at host/downloads. *\n"
-printf "* Creating password & copying to .web in ec2-user home.          *\n"
-printf "******************************************************************\n"
-printf "\n\n"
+  curl -fsSL --proto '=https' --tlsv1.2 "${base_url}/openvpn-${OPENVPN_VERSION}.tar.gz" -o "$tarball"
+  curl -fsSL --proto '=https' --tlsv1.2 "${base_url}/openvpn-${OPENVPN_VERSION}.tar.gz.asc" -o "$sigfile"
 
-sudo mkdir /var/www/html/downloads && sudo chown apache:apache /var/www/html/downloads
+  # Fetch OpenVPN Security Mailing List signing key over HTTPS
+  if ! curl -fsSL --proto '=https' --tlsv1.2 \
+    "https://keys.openpgp.org/vks/v1/by-fingerprint/${OPENVPN_GPG_FPR}" -o "$keyfile"; then
+    curl -fsSL --proto '=https' --tlsv1.2 \
+      "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${OPENVPN_GPG_FPR}" -o "$keyfile"
+  fi
 
-# Generate a password for the client config directory, place it in ~/ so that user can find it on login.
-# Username is vpn.
+  GNUPGHOME="$gnupg_home" gpg --batch --import "$keyfile"
 
-rand_pw=`< /dev/urandom tr -dc '_A-Z-a-z-0-9@><^&*()[]+?' | head -c9`; echo $rand_pw >> /home/$logname/.web; htdigest_hash=`printf vpn:vpnweb:$rand_pw | md5sum -`; echo "vpn:vpnweb:${htdigest_hash:0:32}" >> /tmp/.tmp
+  local imported_fpr
+  imported_fpr="$(GNUPGHOME="$gnupg_home" gpg --batch --with-colons --fingerprint "$OPENVPN_GPG_FPR" \
+    | awk -F: '/^fpr:/ {print $10; exit}')"
+  if [ "$imported_fpr" != "$OPENVPN_GPG_FPR" ]; then
+    echo "ERROR: GPG key fingerprint mismatch! Expected $OPENVPN_GPG_FPR, got ${imported_fpr:-none}." >&2
+    rm -rf "$build_dir"
+    exit 1
+  fi
 
-sudo mv /tmp/.tmp /etc/httpd/.digestauth
-sudo chown apache:apache /etc/httpd/.digestauth
+  GNUPGHOME="$gnupg_home" gpg --batch --verify "$sigfile" "$tarball"
+  echo "GPG signature verified for openvpn-${OPENVPN_VERSION}.tar.gz"
 
-sudo chown $logname:$logname /home/$logname/.web
+  tar -xzf "$tarball" -C "$build_dir"
+  pushd "${build_dir}/openvpn-${OPENVPN_VERSION}" >/dev/null
 
-sudo printf "\n<Directory \"/var/www/html/downloads\">\nAuthType Digest\nAuthName \"vpnweb\"\nAuthUserFile /etc/httpd/.digestauth\nRequire valid-user\n</Directory>" >> /etc/httpd/conf/httpd.conf
+  CFLAGS="-O2 -pipe -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2" \
+  LDFLAGS="-pie -Wl,-z,relro,-z,now" \
+  ./configure \
+    --prefix=/usr/local \
+    --sysconfdir=/etc/openvpn \
+    --enable-systemd \
+    --enable-dco \
+    --disable-lzo \
+    --disable-lz4
 
+  make -j"$(nproc)"
+  make install
+  popd >/dev/null
+  rm -rf "$build_dir"
 
-printf "*******************\n"
-printf "* Starting Apache *\n"
-printf "*******************\n"
-printf "\n\n"
+  /usr/local/sbin/openvpn --version
 
-sudo service httpd start
+  # Ensure unprivileged openvpn service account exists
+  if ! id openvpn >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /sbin/nologin openvpn
+  fi
 
-printf "********************************************\n"
-printf "* Building client configs and placing them *\n"
-printf "* at https://$myip/downloads.       *\n"
-printf "********************************************\n"
-printf "\n\n"
+  # Ensure systemd sees openvpn-server@.service
+  if [ ! -f /usr/lib/systemd/system/openvpn-server@.service ] && \
+     [ -f /usr/local/lib/systemd/system/openvpn-server@.service ]; then
+    ln -sf /usr/local/lib/systemd/system/openvpn-server@.service \
+      /etc/systemd/system/openvpn-server@.service
+  fi
+  systemctl daemon-reload
+}
 
-cd /tmp && git clone https://github.com/jenh/sevenminutevpn.git
-cd /tmp/sevenminutevpn/mkcliconf && sudo python mkcliconf.py
+setup_pki_and_server() {
+  local myip="$1"
+  echo "--- Setting up Easy-RSA ${EASYRSA_TAG} (ECDSA secp384r1) & tls-crypt-v2 ---"
 
-# Move configs to download directory
-sudo mv /tmp/sevenminutevpn/mkcliconf/$myip.* /var/www/html/downloads/
-sudo chown apache:apache /var/www/html/downloads/
+  local tmp_er
+  tmp_er="$(mktemp -d /tmp/easyrsa-src.XXXXXX)"
+  git clone --depth 1 --branch "$EASYRSA_TAG" "https://github.com/OpenVPN/easy-rsa.git" "$tmp_er/easy-rsa"
 
+  rm -rf /etc/openvpn/easy-rsa
+  mkdir -p /etc/openvpn/easy-rsa /etc/openvpn/server /var/log/openvpn
+  cp -r "$tmp_er/easy-rsa/easyrsa3/." /etc/openvpn/easy-rsa/
+  rm -rf "$tmp_er"
 
-printf "***************************************\n"
-printf "* Installing DNSMasq and configuring  *\n"
-printf "* ad-blocking.                        *\n"
-printf "***************************************\n"
-printf "\n\n"
+  chmod 700 /etc/openvpn/easy-rsa
 
-cd /tmp && wget https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
-sudo mv -f /tmp/hosts /etc/hosts
-sudo yum -y install dnsmasq
-sudo service dnsmasq start
-sudo chkconfig dnsmasq on
+  cat > /etc/openvpn/easy-rsa/vars <<EOF
+set_var EASYRSA          "/etc/openvpn/easy-rsa"
+set_var EASYRSA_PKI      "/etc/openvpn/easy-rsa/pki"
+set_var EASYRSA_ALGO     "ec"
+set_var EASYRSA_CURVE    "secp384r1"
+set_var EASYRSA_DIGEST   "sha384"
+set_var EASYRSA_CA_EXPIRE 3650
+set_var EASYRSA_CERT_EXPIRE 365
+set_var EASYRSA_CRL_DAYS 180
+set_var EASYRSA_REQ_CN   "SevenMinuteVPN-CA"
+set_var EASYRSA_BATCH    "1"
+EOF
+  chmod 600 /etc/openvpn/easy-rsa/vars
 
-printf "*****************************************************************\n"
-printf "* ALL DONE! Open up ports 443/TCP and 1194/UDP. Navigate to     *\n"
-printf "* https://$myip/downloads, log in using vpn and the      *\n"
-printf "* password in /home/[user]/.web and download your client        *\n"
-printf "*  configuration file (files if using Chromebook).              *\n"
-printf "*****************************************************************\n"
-printf "\n\n\n\n"
+  export EASYRSA="/etc/openvpn/easy-rsa"
+  export EASYRSA_PKI="/etc/openvpn/easy-rsa/pki"
+  export EASYRSA_VARS_FILE="/etc/openvpn/easy-rsa/vars"
 
+  /etc/openvpn/easy-rsa/easyrsa --batch init-pki
+  /etc/openvpn/easy-rsa/easyrsa --batch build-ca nopass
+  /etc/openvpn/easy-rsa/easyrsa --batch --subject-alt-name="IP:${myip}" build-server-full server nopass
+  /etc/openvpn/easy-rsa/easyrsa --batch gen-crl
+
+  mkdir -p /etc/openvpn/easy-rsa/pki/tls-crypt-v2
+  chmod 700 /etc/openvpn/easy-rsa/pki/tls-crypt-v2
+  /usr/local/sbin/openvpn --genkey tls-crypt-v2-server /etc/openvpn/server/tls-crypt-v2.key
+
+  # Copy only needed runtime artifacts into /etc/openvpn/server (CA key stays isolated)
+  cp /etc/openvpn/easy-rsa/pki/ca.crt /etc/openvpn/server/ca.crt
+  cp /etc/openvpn/easy-rsa/pki/issued/server.crt /etc/openvpn/server/server.crt
+  cp /etc/openvpn/easy-rsa/pki/private/server.key /etc/openvpn/server/server.key
+  cp /etc/openvpn/easy-rsa/pki/crl.pem /etc/openvpn/server/crl.pem
+
+  chown root:openvpn /etc/openvpn/server
+  chmod 750 /etc/openvpn/server
+  chown root:openvpn /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt /etc/openvpn/server/crl.pem
+  chmod 640 /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt /etc/openvpn/server/crl.pem
+  chown root:root /etc/openvpn/server/server.key /etc/openvpn/server/tls-crypt-v2.key
+  chmod 600 /etc/openvpn/server/server.key /etc/openvpn/server/tls-crypt-v2.key
+
+  chown openvpn:openvpn /var/log/openvpn
+  chmod 750 /var/log/openvpn
+
+  cat > /etc/openvpn/server/server.conf <<EOF
+port 1194
+proto udp
+dev tun
+topology subnet
+
+ca /etc/openvpn/server/ca.crt
+cert /etc/openvpn/server/server.crt
+key /etc/openvpn/server/server.key
+dh none
+crl-verify /etc/openvpn/server/crl.pem
+
+tls-crypt-v2 /etc/openvpn/server/tls-crypt-v2.key
+tls-version-min 1.3
+tls-ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+tls-groups X25519MLKEM768
+remote-cert-tls client
+
+data-ciphers AES-256-GCM:CHACHA20-POLY1305
+allow-compression no
+
+server 10.8.0.0 255.255.255.0
+ifconfig-pool-persist /var/log/openvpn/ipp.txt
+
+push "redirect-gateway def1 bypass-dhcp"
+push "dhcp-option DNS 10.8.0.1"
+
+keepalive 10 120
+explicit-exit-notify 1
+persist-key
+persist-tun
+
+user openvpn
+group openvpn
+
+status /var/log/openvpn/openvpn-status.log 30
+verb 3
+EOF
+  chmod 640 /etc/openvpn/server/server.conf
+  chown root:openvpn /etc/openvpn/server/server.conf
+}
+
+setup_networking_and_firewall() {
+  echo "--- Configuring sysctl and nftables firewall ---"
+  local primary_iface
+  primary_iface="$(ip -4 route show default | awk '/default/ {print $5; exit}')"
+  if [ -z "$primary_iface" ] || [[ ! "$primary_iface" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    echo "ERROR: Could not detect valid default network interface (got '${primary_iface:-empty}')." >&2
+    exit 1
+  fi
+  echo "Detected primary network interface: $primary_iface"
+
+  cat > /etc/sysctl.d/99-sevenminutevpn.conf <<EOF
+net.ipv4.ip_forward = 1
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+EOF
+  sysctl --system
+
+  systemctl disable --now firewalld 2>/dev/null || true
+
+  cat > /etc/sysconfig/nftables.conf <<EOF
+flush ruleset
+
+table inet filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iifname "lo" accept
+        ct state established,related accept
+        ct state invalid drop
+
+        ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 10/second accept
+        ip6 nexthdr icmpv6 icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } limit rate 10/second accept
+
+        tcp dport 22 accept
+        udp dport 1194 accept
+
+        iifname "tun*" udp dport 53 accept
+        iifname "tun*" tcp dport 53 accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+
+        iifname "tun*" oifname "${primary_iface}" accept
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}
+
+table ip nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+
+        ip saddr 10.8.0.0/24 oifname "${primary_iface}" masquerade
+    }
+}
+EOF
+  chmod 600 /etc/sysconfig/nftables.conf
+  systemctl enable --now nftables
+  nft -f /etc/sysconfig/nftables.conf
+}
+
+setup_dnsmasq() {
+  echo "--- Configuring dnsmasq ad-blocking (bound to localhost & tun0) ---"
+  mkdir -p /etc/dnsmasq.d
+
+  local raw_hosts
+  raw_hosts="$(mktemp /tmp/stevenblack.XXXXXX)"
+  if curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 5 --max-time 20 \
+    "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" -o "$raw_hosts"; then
+    grep -E '^0\.0\.0\.0 [a-zA-Z0-9.-]+$' "$raw_hosts" > /etc/dnsmasq.d/blocklist.hosts || true
+    chmod 644 /etc/dnsmasq.d/blocklist.hosts
+    echo "Loaded $(wc -l < /etc/dnsmasq.d/blocklist.hosts) blocked domains into /etc/dnsmasq.d/blocklist.hosts"
+  else
+    echo "WARNING: Failed to download ad-block hosts list; continuing without blocklist." >&2
+    : > /etc/dnsmasq.d/blocklist.hosts
+  fi
+  rm -rf "$raw_hosts"
+
+  if [ -f /etc/dnsmasq.conf ] && [ ! -f /etc/dnsmasq.conf.orig ]; then
+    cp /etc/dnsmasq.conf /etc/dnsmasq.conf.orig
+  fi
+
+  cat > /etc/dnsmasq.conf <<EOF
+conf-dir=/etc/dnsmasq.d,.rpmnew,.rpmsave,.rpmorig
+EOF
+
+  cat > /etc/dnsmasq.d/sevenminutevpn.conf <<EOF
+listen-address=127.0.0.1,10.8.0.1
+bind-dynamic
+no-resolv
+server=${UPSTREAM_DNS_1}
+server=${UPSTREAM_DNS_2}
+domain-needed
+bogus-priv
+stop-dns-rebind
+addn-hosts=/etc/dnsmasq.d/blocklist.hosts
+cache-size=4096
+EOF
+
+  systemctl enable --now dnsmasq
+  systemctl restart dnsmasq
+}
+
+install_helpers_and_initial_client() {
+  local myip="$1"
+  echo "--- Installing client helper & generating initial profile (${INITIAL_CLIENT}) ---"
+  chmod 755 "${SCRIPT_DIR}/vpn-client.sh" "${SCRIPT_DIR}/mkcliconf/mkcliconf.py"
+  ln -sf "${SCRIPT_DIR}/vpn-client.sh" /usr/local/sbin/sevenminutevpn-client
+
+  # Record server IP for future client generation
+  echo "$myip" > /etc/openvpn/server/.public_ip
+  chmod 600 /etc/openvpn/server/.public_ip
+
+  mkdir -p "$CLIENT_OUT_DIR"
+  chown "${TARGET_USER}:${TARGET_USER}" "$CLIENT_OUT_DIR"
+  chmod 700 "$CLIENT_OUT_DIR"
+
+  "${SCRIPT_DIR}/vpn-client.sh" add "$INITIAL_CLIENT" "$CLIENT_OUT_DIR" "$TARGET_USER"
+}
+
+main() {
+  check_os_and_openssl
+  local myip
+  myip="$(detect_public_ip)"
+  echo "Detected public IPv4: $myip"
+
+  install_openvpn
+  setup_pki_and_server "$myip"
+  setup_networking_and_firewall
+  systemctl enable --now openvpn-server@server
+  setup_dnsmasq
+  install_helpers_and_initial_client "$myip"
+
+  printf "\n====================================================================\n"
+  printf " SevenMinuteVPN (AL2023 + OpenVPN %s + X25519MLKEM768) READY!\n" "$OPENVPN_VERSION"
+  printf "====================================================================\n"
+  printf " Open firewall port: 1194/UDP (Lightsail Networking / EC2 SG)\n"
+  printf "   (Port 443 is NOT needed - no web server is installed)\n\n"
+  printf " Client profile created:\n"
+  printf "   %s/%s-%s.ovpn\n\n" "$CLIENT_OUT_DIR" "$INITIAL_CLIENT" "$myip"
+  printf " Fetch via SCP:\n"
+  printf "   scp %s@%s:%s/%s-%s.ovpn .\n\n" "$TARGET_USER" "$myip" "$CLIENT_OUT_DIR" "$INITIAL_CLIENT" "$myip"
+  printf " Manage clients:\n"
+  printf "   sudo sevenminutevpn-client add <name>\n"
+  printf "   sudo sevenminutevpn-client revoke <name>\n"
+  printf "   sudo sevenminutevpn-client list\n"
+  printf "====================================================================\n"
+}
+
+main "$@"

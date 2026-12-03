@@ -1,176 +1,138 @@
-import uuid
-import re
-import subprocess
-import os
-import sys
+#!/usr/bin/env python3
+"""Build a hardened, self-contained .ovpn client profile for SevenMinuteVPN."""
+
 import argparse
+import os
+import re
+import sys
 
-parser = argparse.ArgumentParser(description='OpenVPNenstein - builds ovpn and onc file for OpenVPN clients')
-parser.add_argument('-c','--config', help='Provide path and filename of server config', required=False)
-parser.add_argument('-k','--keystore',help='Enter keystore if not /etc/openvpn/easy-rsa/pki', required=False)
-args = parser.parse_args()
-
-if (args.config):
-    conf_file = args.config
-else:
-    conf_file = "/etc/openvpn/server.conf"
-
-if (args.keystore):
-    keystore = args.keystore.rstrip('\\')
-else:
-    keystore = "/etc/openvpn/easy-rsa/pki"
-
-# Get the CA name from OpenVPN's cert
-CN = subprocess.Popen('openssl x509 -noout -subject -in ' + keystore + "/ca.crt", shell=True, stdout=subprocess.PIPE)
-for line in CN.stdout:
-    server_name = line.strip().split("=")[2].lstrip()
-
-print "\nUsing " + conf_file + " as server.conf and" + keystore + " as keystore folder.\n"
-#print "Will output: \n\t - ovpn file for importing into Linux/Windows/Mac/iPhone/Android.\n\t - p12 with password chrome for importing into ChromeOS \n\t - A valid onc file for Chrome.\n"
-
-# Wake up output file
-ovpn_out = open(server_name + ".ovpn", "w")
-
-# Get our key locations and set variables
-server_conf = open(conf_file).readlines()
-server_conf_keys = {}
-for line in server_conf:
-    line = line.strip()
-    if line.startswith("#") or line.startswith(";") or line=="":
-        continue
-    if line.startswith("dev"):
-        ovpn_out.write(line + "\n")
-        dev = line.split(' ')[1]
-    if line == ("proto udp") or line == ("proto tcp"):
-        ovpn_out.write(line + "\n")
-        proto = line.split(' ')[1]
-    if line.startswith("port"):
-        ovpn_out.write(line + "\n")
-        port = line.split(' ')[1]
-    if line.startswith("cipher"):
-        ovpn_out.write(line + "\n")
-        cipher = line.split(' ')[1]
-    if line.startswith("tls-version"):
-        ovpn_out.write(line + "\n")
-    if line.startswith("auth"):
-        ovpn_out.write(line + "\n")
-        auth = line.split(' ')[1]
-    if line.startswith("comp-lzo"):
-        ovpn_out.write(line + "\n")
-        complzo = line
-        if complzo == "complzo false":
-           complzo = "false"
-        else:
-            complzo = "true"
-    if line.startswith("tls-auth"):
-        ta_loc = line.split(' ')[1]
-    if line.startswith("tls-auth") and line.split(' ')[2] == "0":
-        ovpn_out.write("key-direction 1\n")
-        keydir = "1"
-    if line.startswith("tls-auth") and line.split(' ')[2] == "1":
-        ovpn_out.write("key-direction 0\n")
-        keydir = "0"
-    if line.startswith("ca"):
-        ca_loc = line.split(' ')[1]
-    if line.startswith("cert"):
-        cert_loc = line.split(' ')[1]
-    if line.startswith("username"):
-        ovpn_out.write(line + "\n")
-        username = line.split(' ')[1]
-    if line.startswith("plugin") and line.split(' ')[2] == "login":
-        ovpn_out.write("auth-user-pass\n")
+PEM_BLOCK_RE = re.compile(
+    r"(-----BEGIN [A-Za-z0-9 -]+-----.*?-----END [A-Za-z0-9 -]+-----)",
+    re.DOTALL,
+)
+CLIENT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-# Write client-specific options that don't change
-ovpn_out.write("client\n")
-ovpn_out.write("remote-cert-tls server\n")
-ovpn_out.write("resolv-retry infinite\n")
-ovpn_out.write("redirect-gateway def1\n")
-ovpn_out.write("nobind\n")
-ovpn_out.write("persist-key\n")
-ovpn_out.write("persist-tun\n")
-ovpn_out.write("verb 3\n")
-
-# Build a p12 for Chrome
-subprocess.Popen('openssl pkcs12 -export -out ' + server_name + '.p12 -inkey ' + keystore + '/private/client.key -in ' + keystore +'/issued/client.crt -certfile ' + keystore + '/ca.crt -passout pass:chrome', shell=True, stdout=subprocess.PIPE)
-
-ovpn_out.write("remote " + server_name + "\n")
+def extract_pem(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as fh:
+        content = fh.read()
+    match = PEM_BLOCK_RE.search(content)
+    if not match:
+        raise ValueError(f"No valid PEM block found in {path}")
+    return match.group(1).strip()
 
 
-# Pull keys into vars
-clientcert_in = open(keystore + '/issued/client.crt').read()
-clientkey_in = open(keystore + '/private/client.key').read()
-ca_in = open(ca_loc).read()
-takey_in = open(ta_loc).read()
+def parse_server_conf(conf_path: str) -> dict:
+    settings = {
+        "dev": "tun",
+        "proto": "udp",
+        "port": "1194",
+        "data-ciphers": "AES-256-GCM:CHACHA20-POLY1305",
+    }
+    if not os.path.exists(conf_path):
+        return settings
 
-clientcert_out = re.search(r'.(--.*)$', clientcert_in, re.DOTALL)
-clientkey_out = re.search(r'(--.*)$', clientkey_in, re.DOTALL)
-ca_out = re.search(r'(--.*)$', ca_in, re.DOTALL)
-takey_out = re.search(r'(--.*)$', takey_in, re.DOTALL)
+    with open(conf_path, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith(";"):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) < 2:
+                continue
+            key, val = parts[0], parts[1].strip()
+            if key in settings:
+                settings[key] = val
+    return settings
 
-#cakey = re.search(r'.*----\ (.*)\ ---$', ca_in, re.DOTALL)
-cakey = ca_out.group(1).replace('\n', '').replace('\r', '')
-cakey = cakey.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----','')
-takey = takey_out.group(1).replace('\n','\\n').replace('\r', '')
 
-#for line in server_conf:
-#    if
-# Write keys
-ovpn_fmt = """
-<ca>\n%s</ca>
-<cert>\n%s</cert>
-<key>\n%s</key>
-<tls-auth>\n%s</tls-auth>
+def build_ovpn(
+    client: str,
+    remote: str,
+    conf_path: str,
+    keystore: str,
+    output_path: str,
+) -> None:
+    if not CLIENT_NAME_RE.match(client) or client in {"server", "ca"}:
+        raise ValueError(f"Invalid client name: {client!r}")
+
+    cfg = parse_server_conf(conf_path)
+    ca_pem = extract_pem(os.path.join(keystore, "ca.crt"))
+    cert_pem = extract_pem(os.path.join(keystore, "issued", f"{client}.crt"))
+    key_pem = extract_pem(os.path.join(keystore, "private", f"{client}.key"))
+    tc2_pem = extract_pem(os.path.join(keystore, "tls-crypt-v2", f"{client}.key"))
+
+    profile = f"""# SevenMinuteVPN client profile ({client})
+# Enforces TLS 1.3 + X25519MLKEM768 (server-side) + tls-crypt-v2
+client
+dev {cfg['dev']}
+proto {cfg['proto']}
+remote {remote} {cfg['port']}
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+tls-version-min 1.3
+data-ciphers {cfg['data-ciphers']}
+verb 3
+
+<ca>
+{ca_pem}
+</ca>
+<cert>
+{cert_pem}
+</cert>
+<key>
+{key_pem}
+</key>
+<tls-crypt-v2>
+{tc2_pem}
+</tls-crypt-v2>
 """
-ovpn_out.write(ovpn_fmt % ((ca_out.group(1)),(clientcert_out.group(1)), (clientkey_out.group(1)), (takey_out.group(1))
-))
 
-# Try this out
-# Make some uuids:
-caguid = str(uuid.uuid4())
-clientcertguid = str(uuid.uuid4())
-netconfigguid = str(uuid.uuid4())
-name = server_name
-try:
-    username
-except:
-    username = "User"
-
-try:
-    with open("ChromeTemplate.onc") as oncfile:
-        onc = oncfile.read()
-        onc = onc.replace('$cacert', cakey)
-        onc = onc.replace('$takey', takey)
-        onc = onc.replace('$remote', server_name)
-        try:
-            complzo
-            onc = onc.replace("$complzo", complzo)
-        except:
-            onc = re.sub(r"\"CompLZO.*,","",onc)
-        onc = onc.replace("$port",port)
-        onc = onc.replace("$proto",proto)
-        onc = onc.replace("$cipher",cipher)
-        onc = onc.replace("$auth",auth)
-        onc = onc.replace("$username",username)
-        onc = onc.replace("$keydir",keydir)
-        onc = onc.replace("$name",server_name)
-        onc = onc.replace("$caguid",caguid)
-        onc = onc.replace("$clientcertguid", clientcertguid)
-        onc = onc.replace("$netconfigguid", netconfigguid)
-
-    with open(server_name + '.onc','w+') as outf:
-        outf.write(onc)
-
-except IOError:
-    print "\nWARNING! Missing ChromeTemplate.onc. Not creating ONC file.\n"
-    pass
-
-#print onc
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out_fh:
+        out_fh.write(profile)
 
 
-ovpn_out.close()
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Generate a hardened per-client .ovpn profile (Python 3)"
+    )
+    parser.add_argument("--client", default="client1", help="Client certificate name")
+    parser.add_argument("--remote", required=True, help="Server public IP or DNS name")
+    parser.add_argument(
+        "-c",
+        "--config",
+        default="/etc/openvpn/server/server.conf",
+        help="Path to server.conf",
+    )
+    parser.add_argument(
+        "-k",
+        "--keystore",
+        default="/etc/openvpn/easy-rsa/pki",
+        help="Path to Easy-RSA PKI directory",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        help="Output .ovpn file path (default: <client>-<remote>.ovpn)",
+    )
+    args = parser.parse_args()
 
-generated = subprocess.Popen('ls |grep ' + server_name ,shell=True, stdout=subprocess.PIPE)
-print "Generated:\n"
-for line in generated.stdout:
-    print "\t-" + line
+    out_path = args.output or f"{args.client}-{args.remote}.ovpn"
+    build_ovpn(
+        client=args.client,
+        remote=args.remote,
+        conf_path=args.config,
+        keystore=args.keystore.rstrip("/"),
+        output_path=out_path,
+    )
+    print(f"Generated: {out_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
