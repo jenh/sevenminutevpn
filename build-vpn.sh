@@ -121,7 +121,7 @@ check_os_and_openssl() {
   if ! command -v curl >/dev/null 2>&1; then
     dnf install -y --allowerasing --setopt=install_weak_deps=False curl
   fi
-  if ! command -v gpg >/dev/null 2>&1; then
+  if ! command -v gpg-agent >/dev/null 2>&1; then
     dnf install -y --allowerasing --setopt=install_weak_deps=False gnupg2
   fi
   dnf clean all
@@ -166,7 +166,7 @@ install_openvpn() {
 
   local imported_fpr
   imported_fpr="$(GNUPGHOME="$gnupg_home" gpg --batch --with-colons --fingerprint "$OPENVPN_GPG_FPR" \
-    | awk -F: '/^fpr:/ {print $10; exit}')"
+    | awk -F: '/^fpr:/ && !found {print $10; found=1}')"
   if [ "$imported_fpr" != "$OPENVPN_GPG_FPR" ]; then
     echo "ERROR: GPG key fingerprint mismatch! Expected $OPENVPN_GPG_FPR, got ${imported_fpr:-none}." >&2
     rm -rf "$build_dir"
@@ -321,7 +321,7 @@ EOF
 setup_networking_and_firewall() {
   echo "--- Configuring sysctl and nftables firewall ---"
   local primary_iface
-  primary_iface="$(ip -4 route show default | awk '/default/ {print $5; exit}')"
+  primary_iface="$(ip -4 route show default | awk '/default/ && !found {print $5; found=1}')"
   if [ -z "$primary_iface" ] || [[ ! "$primary_iface" =~ ^[a-zA-Z0-9._-]+$ ]]; then
     echo "ERROR: Could not detect valid default network interface (got '${primary_iface:-empty}')." >&2
     exit 1
