@@ -2,7 +2,7 @@
 
 Build a hardened, post-quantum **OpenVPN 2.7** server with DNS ad-blocking on **Amazon Linux 2023** (Amazon Lightsail or EC2) in minutes.
 
-> **Companion Book Note:** This repository began as the companion codebase for [The Seven Minute Server: Build Your Own VPN](https://www.amazon.com/Minute-Server-Build-Your-Own/dp/1545371016). `master` has been modernized for Amazon Linux 2023, OpenVPN 2.7, and post-quantum TLS 1.3 (`X25519MLKEM768`). If you are following the original book edition (Amazon Linux 2 / Ubuntu 16.04 / Apache config server / ChromeOS ONC), the exact original code is archived on the [`legacy-book-edition`](https://github.com/jenh/sevenminutevpn/tree/legacy-book-edition) branch (tag `v1-book`).
+> **Companion Book Note:** This repository began as the companion codebase for [The Seven Minute Server: Build Your Own VPN](https://www.amazon.com/Minute-Server-Build-Your-Own/dp/1545371016). `main` has been modernized for Amazon Linux 2023, OpenVPN 2.7, and post-quantum TLS 1.3 (`X25519MLKEM768`). If you are following the original book edition (Amazon Linux 2 / Ubuntu 16.04 / Apache config server / ChromeOS ONC), the exact original code is archived on the [`legacy-book-edition`](https://github.com/jenh/sevenminutevpn/tree/legacy-book-edition) branch (tag `v1-book`).
 
 ## Security Architecture
 
@@ -12,7 +12,7 @@ Build a hardened, post-quantum **OpenVPN 2.7** server with DNS ad-blocking on **
 - **Minimal Attack Surface:** **No web server** is installed. Client `.ovpn` profiles are written with `0600` permissions to `~/vpn-clients/` for retrieval via `scp` or SSH, and `sshd` is configured to prefer post-quantum key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512@openssh.com`, with P-384 / DH-4096 fallbacks only—standalone 256-bit ECC excluded).
 - **Host Firewall & DNS Privacy:** `nftables` enforces a default-deny inbound policy (only `22/tcp` and `1194/udp` exposed externally; `53` restricted to `tun*`), dynamically detects the primary network interface for NAT, and runs `dnsmasq` with StevenBlack's blocklist bound strictly to `127.0.0.1` and `10.8.0.1` without modifying `/etc/hosts`.
 
-> **Supported OS:** Amazon Linux 2023 on Amazon Lightsail and EC2. *(The legacy Ubuntu 16.04 script was removed from `master` and remains archived on [`legacy-book-edition`](https://github.com/jenh/sevenminutevpn/tree/legacy-book-edition).)*
+> **Supported OS:** Amazon Linux 2023 on Amazon Lightsail and EC2. *(The legacy Ubuntu 16.04 script was removed from `main` and remains archived on [`legacy-book-edition`](https://github.com/jenh/sevenminutevpn/tree/legacy-book-edition).)*
 
 ---
 
@@ -32,7 +32,7 @@ Because the server strictly requires `X25519MLKEM768` + TLS 1.3 + `tls-crypt-v2`
 1. Log into [Amazon Lightsail](https://lightsail.aws.amazon.com) and click **Create instance**.
 2. Select **Linux/Unix** → **OS Only** → **Amazon Linux 2023**.
 3. Expand **Add launch script** and paste the contents of `launchscript.sh`.
-   - *(Optional: to pin a specific release tag or branch instead of tracking `master`, add `export VPN_BRANCH=<tag-or-branch>` right after `set -euo pipefail`.)*
+   - *(Optional: to pin a specific release tag or branch instead of tracking `main`, add `export VPN_BRANCH=<tag-or-branch>` right after `set -euo pipefail`.)*
 4. Name your instance and click **Create instance**.
 5. *(Recommended)* Attach a **Lightsail Static IP** under **Networking**—without one, stopping and starting the instance changes its public IP and breaks existing `.ovpn` files.
 6. Go to **Manage → Networking → IPv4 Firewall** and add:
@@ -59,7 +59,7 @@ Because the server strictly requires `X25519MLKEM768` + TLS 1.3 + `tls-crypt-v2`
 2. Run the bootstrapper (creates a 1.5 GB swapfile on `< 1.5 GB` RAM instances *before* running `dnf` so 512 MB boxes don't OOM):
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/jenh/sevenminutevpn/master/launchscript.sh | sudo bash
+   curl -fsSL https://raw.githubusercontent.com/jenh/sevenminutevpn/main/launchscript.sh | sudo bash
    ```
 
    *(Prefer to inspect before running? Download `launchscript.sh` first, or on `>= 1 GB` RAM instances run `sudo dnf install -y git && sudo git clone https://github.com/jenh/sevenminutevpn.git /opt/sevenminutevpn && cd /opt/sevenminutevpn && sudo ./build-vpn.sh`.)*

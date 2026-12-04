@@ -7,10 +7,10 @@ set -euo pipefail
 #
 # Optional overrides (set before running or inside user-data):
 #   VPN_REPO    - Git repository URL (default: https://github.com/jenh/sevenminutevpn.git)
-#   VPN_BRANCH  - Git branch/tag to clone (default: master)
+#   VPN_BRANCH  - Git branch/tag to clone (default: repository default branch, e.g. main)
 
 REPO_URL="${VPN_REPO:-https://github.com/jenh/sevenminutevpn.git}"
-BRANCH="${VPN_BRANCH:-master}"
+BRANCH="${VPN_BRANCH:-}"
 INSTALL_DIR="/opt/sevenminutevpn"
 
 if [ -r /etc/os-release ]; then
@@ -42,7 +42,11 @@ dnf install -y --setopt=install_weak_deps=False git
 dnf clean all
 
 rm -rf "$INSTALL_DIR"
-git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+if [ -n "$BRANCH" ]; then
+  git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+else
+  git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+fi
 echo "Checked out commit: $(git -C "$INSTALL_DIR" rev-parse HEAD)"
 chmod 755 "$INSTALL_DIR"/*.sh "$INSTALL_DIR"/mkcliconf/*.py
 
