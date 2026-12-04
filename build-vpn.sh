@@ -502,7 +502,7 @@ setup_sshd_pqc() {
 
   mkdir -p /etc/ssh/sshd_config.d
   cat > /etc/ssh/sshd_config.d/10-pqc.conf <<'EOF'
-KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,sntrup761x25519-sha512,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,sntrup761x25519-sha512,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group16-sha512
 EOF
   chmod 644 /etc/ssh/sshd_config.d/10-pqc.conf
 
