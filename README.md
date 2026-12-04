@@ -9,7 +9,7 @@ Build a hardened, post-quantum **OpenVPN 2.7** server with DNS ad-blocking on **
 - **Post-Quantum Key Exchange:** Compiles the latest stable **OpenVPN 2.7+** release (auto-discovered at deploy time and GPG-verified against OpenVPN's release signing key) linked against Amazon Linux 2023's **OpenSSL 3.5+** and strictly enforces **TLS 1.3** with **`X25519MLKEM768`** (`tls-groups X25519MLKEM768`) and `TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256`.
 - **Quantum-Resistant Control Channel:** Uses **`tls-crypt-v2`** with unique per-client wrapped keys (hiding TLS handshakes, preventing DoS/port-scanning, and wrapping handshakes in 256-bit symmetric encryption).
 - **Modern PKI & Data Channel:** Uses **ECDSA (`secp384r1` / SHA-384)** via pinned Easy-RSA `v3.2.7`, **AES-256-GCM / ChaCha20-Poly1305** AEAD data ciphers, compression disabled (`allow-compression no`), `duplicate-cn` enabled (so one `client1` `.ovpn` works across all your devices with zero per-device identifiers), and an active CRL (`crl-verify`) for rotation if needed.
-- **Minimal Attack Surface:** **No web server** is installed. Client `.ovpn` profiles are written with `0600` permissions to `~/vpn-clients/` for retrieval via `scp` or SSH, and `sshd` is configured to prefer post-quantum key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512@openssh.com`).
+- **Minimal Attack Surface:** **No web server** is installed. Client `.ovpn` profiles are written with `0600` permissions to `~/vpn-clients/` for retrieval via `scp` or SSH, and `sshd` is configured to prefer post-quantum key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512@openssh.com`, with P-384 / DH-4096 fallbacks only—standalone 256-bit ECC excluded).
 - **Host Firewall & DNS Privacy:** `nftables` enforces a default-deny inbound policy (only `22/tcp` and `1194/udp` exposed externally; `53` restricted to `tun*`), dynamically detects the primary network interface for NAT, and runs `dnsmasq` with StevenBlack's blocklist bound strictly to `127.0.0.1` and `10.8.0.1` without modifying `/etc/hosts`.
 
 > **Supported OS:** Amazon Linux 2023 on Amazon Lightsail and EC2. *(The legacy Ubuntu 16.04 script was removed from `master` and remains archived on [`legacy-book-edition`](https://github.com/jenh/sevenminutevpn/tree/legacy-book-edition).)*
@@ -39,7 +39,7 @@ Because the server strictly requires `X25519MLKEM768` + TLS 1.3 + `tls-crypt-v2`
    - **Custom UDP** port **1194** (OpenVPN)
    - Keep **SSH (TCP 22)** enabled (restrict source IP to your own IP if possible!).
    - *(Port 443/HTTP is **not** required.)*
-7. SSH into the instance (`ec2-user`) and watch the build log until completion:
+7. SSH into the instance (`ec2-user`) and watch the build log until completion *(during the first ~30s while swap and `git` initialize, check `/var/log/cloud-init-output.log` if `sevenminutevpn-build.log` doesn't exist yet)*:
 
    ```bash
    sudo tail -f /var/log/sevenminutevpn-build.log
@@ -56,14 +56,13 @@ Because the server strictly requires `X25519MLKEM768` + TLS 1.3 + `tls-crypt-v2`
 ### Option 2: Run Manually Over SSH
 
 1. Launch an Amazon Linux 2023 instance (Lightsail or EC2), open **UDP 1194** in the firewall/security group, and SSH in as `ec2-user`.
-2. Clone and run:
+2. Run the bootstrapper (creates a 1.5 GB swapfile on `< 1.5 GB` RAM instances *before* running `dnf` so 512 MB boxes don't OOM):
 
    ```bash
-   sudo dnf install -y git
-   sudo git clone https://github.com/jenh/sevenminutevpn.git /opt/sevenminutevpn
-   cd /opt/sevenminutevpn
-   sudo ./build-vpn.sh
+   curl -fsSL https://raw.githubusercontent.com/jenh/sevenminutevpn/master/launchscript.sh | sudo bash
    ```
+
+   *(Prefer to inspect before running? Download `launchscript.sh` first, or on `>= 1 GB` RAM instances run `sudo dnf install -y git && sudo git clone https://github.com/jenh/sevenminutevpn.git /opt/sevenminutevpn && cd /opt/sevenminutevpn && sudo ./build-vpn.sh`.)*
 
 ---
 
