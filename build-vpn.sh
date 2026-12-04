@@ -265,6 +265,15 @@ install_openvpn() {
     cp -f "$unit_src" /etc/systemd/system/openvpn-server@.service
     chmod 644 /etc/systemd/system/openvpn-server@.service
   fi
+
+  # Remove upstream --status CLI arg so disabling 'status' in server.conf works without /run permission errors
+  mkdir -p /etc/systemd/system/openvpn-server@.service.d
+  cat > /etc/systemd/system/openvpn-server@.service.d/no-status.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/local/sbin/openvpn --suppress-timestamps --config %i.conf
+EOF
+  chmod 644 /etc/systemd/system/openvpn-server@.service.d/no-status.conf
   systemctl daemon-reload
 }
 
@@ -357,7 +366,6 @@ push "dhcp-option DNS 10.8.0.1"
 
 keepalive 10 120
 explicit-exit-notify 1
-persist-key
 persist-tun
 
 user openvpn

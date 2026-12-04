@@ -112,6 +112,7 @@ sudo journalctl -u openvpn-server@server -n 100 --no-pager | grep -iE "TLSv1.3|M
 
   ```bash
   sudo sed -i 's/^verb .*/verb 0/; /^status /d' /etc/openvpn/server/server.conf
+  sudo chown root:openvpn /etc/openvpn/server/server.conf
   sudo rm -f /var/log/openvpn/openvpn-status.log
   sudo systemctl restart openvpn-server@server
   ```
