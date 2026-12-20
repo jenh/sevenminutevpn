@@ -118,3 +118,18 @@ sudo journalctl -u openvpn-server@server -n 100 --no-pager | grep -iE "TLSv1.3|M
   ```
 
   *(You can also set `verb 0` in your local `.ovpn` file; bump either back to `verb 3` temporarily if you ever need to troubleshoot.)*
+
+### Troubleshooting: Websites Hang on T-Mobile / Cellular / PPPoE
+
+Networks using 464XLAT or extra encapsulation (such as T-Mobile Home Internet / 5G, mobile hotspots, PPPoE DSL, or travel routers) often have an outer IPv4 MTU below 1500 and drop ICMP "Fragmentation Needed" packets. That causes small requests (like Google Search) to work while larger TLS handshakes (like Gmail) time out.
+
+- **New installs:** [build-vpn.sh](build-vpn.sh) sets `mssfix 1280` in `/etc/openvpn/server/server.conf` so the server clamps TCP MSS in both directions for all clients automatically.
+- **Existing servers:** Add `mssfix 1280` on the server without regenerating `.ovpn` profiles:
+
+  ```bash
+  echo "mssfix 1280" | sudo tee -a /etc/openvpn/server/server.conf
+  sudo systemctl restart openvpn-server@server
+  ```
+
+- **No SSH access handy?** Add `mssfix 1280` directly to your local `.ovpn` profile and reconnect as an immediate client-side workaround.
+- **If browser-only HTTP/3 (QUIC) still stalls:** `mssfix` only clamps TCP. Either add matching `tun-mtu 1360` to both `/etc/openvpn/server/server.conf` and your `.ovpn` file, or disable QUIC in your browser.

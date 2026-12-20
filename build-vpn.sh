@@ -357,6 +357,8 @@ remote-cert-tls client
 
 data-ciphers AES-256-GCM:CHACHA20-POLY1305
 allow-compression no
+# Clamp TCP MSS so TLS/HTTPS handshakes don't stall on lower-MTU paths (e.g. T-Mobile 464XLAT, cellular, PPPoE)
+mssfix 1280
 
 server 10.8.0.0 255.255.255.0
 duplicate-cn
